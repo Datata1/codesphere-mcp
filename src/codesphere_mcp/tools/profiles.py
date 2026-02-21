@@ -74,6 +74,7 @@ async def save_profile(
             - replicas (int, optional): Number of replicas. Default 1.
             - ports (list[dict], optional): Each has "port" (int, required) and "public" (bool, default false).
             - paths (list[dict], optional): Each has "port" (int), "path" (str), and optional "strip_path" (bool).
+              If omitted and there are public ports, a default path "/" → first public port is auto-added.
             - health_endpoint (str, optional): Health check URL, e.g. "http://localhost:3000/".
             - env (dict, optional): Environment variables as key-value pairs.
         prepare_steps: Optional list of prepare stage commands. Each dict has "command" (str, required) and optional "name" (str).
@@ -132,18 +133,28 @@ async def save_profile(
             service_builder.add_step(step["command"], name=step.get("name"))
 
         # Add ports
+        public_ports = []
         for port_cfg in svc.get("ports", []):
+            is_public = port_cfg.get("public", False)
             service_builder.add_port(
-                port_cfg["port"], public=port_cfg.get("public", False)
+                port_cfg["port"], public=is_public
             )
+            if is_public:
+                public_ports.append(port_cfg["port"])
 
-        # Add paths
-        for path_cfg in svc.get("paths", []):
-            service_builder.add_path(
-                path_cfg["path"],
-                path_cfg["port"],
-                strip_path=path_cfg.get("strip_path"),
-            )
+        # Add paths — auto-create a default "/" path for the first public port
+        # if the agent didn't provide any paths
+        explicit_paths = svc.get("paths", [])
+        if explicit_paths:
+            for path_cfg in explicit_paths:
+                service_builder.add_path(
+                    path_cfg["path"],
+                    path_cfg["port"],
+                    strip_path=path_cfg.get("strip_path"),
+                )
+        elif public_ports:
+            # Default: route "/" to the first public port
+            service_builder.add_path("/", public_ports[0])
 
         # Health endpoint
         if svc.get("health_endpoint"):
