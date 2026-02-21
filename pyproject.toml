@@ -1,0 +1,27 @@
+[project]
+name = "codesphere-mcp"
+version = "0.1.0"
+description = "MCP server for the Codesphere platform — enables AI agents to develop, deploy, and manage projects on Codesphere."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "mcp[cli]>=1.0.0",
+    "codesphere>=1.0.0",
+]
+
+[project.scripts]
+codesphere-mcp = "codesphere_mcp:main"
+
+[build-system]
+requires = ["uv_build>=0.9.26,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
