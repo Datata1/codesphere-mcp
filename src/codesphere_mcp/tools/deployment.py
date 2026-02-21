@@ -19,11 +19,16 @@ def _get_sdk(ctx: Context) -> CodesphereSDK:
 async def deploy(
     ctx: Context, workspace_id: int, profile: str = "default"
 ) -> str:
-    """Deploy a workspace using a landscape profile (multi-server deployment).
+    """Sync a landscape profile to set up the server environment.
 
-    This calls landscape deploy which syncs the profile and triggers the full
-    prepare → test → run pipeline. Always requires a profile name because
-    multi-server deployment (landscape) is the default mode.
+    This ONLY syncs the profile configuration — it does NOT start any pipeline
+    stages. You MUST start the stages manually after syncing.
+
+    REQUIRED WORKFLOW after calling deploy:
+    1. deploy(workspace_id, profile) — syncs the landscape (this tool)
+    2. start_pipeline_stage(workspace_id, 'prepare', profile) → wait_for_stage('prepare')
+    3. start_pipeline_stage(workspace_id, 'test', profile) → wait_for_stage('test')
+    4. start_pipeline_stage(workspace_id, 'run', profile) → check_deployment_health()
 
     IMPORTANT: The profile must exist (ci.<profile>.yml) before calling deploy.
     Use save_profile to create the profile first.
@@ -36,11 +41,11 @@ async def deploy(
     ws = await sdk.workspaces.get(workspace_id)
     await ws.landscape.deploy(profile=profile)
     return (
-        f"Deployment started for workspace {workspace_id} with profile '{profile}'.\n"
-        f"This triggers prepare → test → run stages automatically.\n"
-        f"Use get_pipeline_status to check progress, or wait_for_stage for prepare/test.\n"
-        f"NOTE: Do NOT wait_for_stage on 'run' — it runs indefinitely.\n"
-        f"Instead, use check_deployment_health to verify the app is serving."
+        f"Landscape synced for workspace {workspace_id} with profile '{profile}'.\n"
+        f"The server environment is now configured. You MUST now start the stages:\n"
+        f"1. start_pipeline_stage({workspace_id}, 'prepare', '{profile}') then wait_for_stage({workspace_id}, 'prepare')\n"
+        f"2. start_pipeline_stage({workspace_id}, 'test', '{profile}') then wait_for_stage({workspace_id}, 'test')\n"
+        f"3. start_pipeline_stage({workspace_id}, 'run', '{profile}') then check_deployment_health({workspace_id})"
     )
 
 
