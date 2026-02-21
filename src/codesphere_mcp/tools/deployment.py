@@ -223,7 +223,7 @@ async def check_deployment_health(
     expected HTTP status code, or until timeout.
 
     The workspace dev domain follows the pattern:
-    https://<workspace_id>-<port>.app.codesphere.com/
+    https://<workspace_id>-<port>.<datacenter_id>.codesphere.com/
 
     Args:
         workspace_id: The ID of the workspace.
