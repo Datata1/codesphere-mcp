@@ -17,22 +17,31 @@ def _get_sdk(ctx: Context) -> CodesphereSDK:
 
 @mcp.tool()
 async def deploy(
-    ctx: Context, workspace_id: int, profile: Optional[str] = None
+    ctx: Context, workspace_id: int, profile: str = "default"
 ) -> str:
-    """Deploy a workspace (runs prepare → test → run pipeline stages).
+    """Deploy a workspace using a landscape profile (multi-server deployment).
 
-    This triggers a full deployment. If a profile name is given, it uses
-    the corresponding ci.<profile>.yml configuration file.
+    This calls landscape deploy which syncs the profile and triggers the full
+    prepare → test → run pipeline. Always requires a profile name because
+    multi-server deployment (landscape) is the default mode.
+
+    IMPORTANT: The profile must exist (ci.<profile>.yml) before calling deploy.
+    Use save_profile to create the profile first.
 
     Args:
         workspace_id: The ID of the workspace to deploy.
-        profile: Optional CI profile name (e.g., "production", "staging").
+        profile: CI profile name (default: "default"). Must match an existing ci.<name>.yml file.
     """
     sdk = _get_sdk(ctx)
     ws = await sdk.workspaces.get(workspace_id)
     await ws.landscape.deploy(profile=profile)
-    suffix = f" with profile '{profile}'" if profile else ""
-    return f"Deployment started for workspace {workspace_id}{suffix}."
+    return (
+        f"Deployment started for workspace {workspace_id} with profile '{profile}'.\n"
+        f"This triggers prepare → test → run stages automatically.\n"
+        f"Use get_pipeline_status to check progress, or wait_for_stage for prepare/test.\n"
+        f"NOTE: Do NOT wait_for_stage on 'run' — it runs indefinitely.\n"
+        f"Instead, use check_deployment_health to verify the app is serving."
+    )
 
 
 @mcp.tool()
@@ -73,21 +82,35 @@ async def start_pipeline_stage(
     ctx: Context,
     workspace_id: int,
     stage: str,
-    profile: Optional[str] = None,
+    profile: str = "default",
 ) -> str:
-    """Start a specific pipeline stage.
+    """Start a specific pipeline stage with a profile.
 
-    Stages are: 'prepare' (install deps), 'test' (run tests), 'run' (start services).
+    For multi-server (landscape) deployments, the profile name is REQUIRED
+    so the platform knows which ci.<profile>.yml config to use.
+
+    IMPORTANT workflow:
+    - After saving/updating a profile, you MUST call deploy (which syncs) OR
+      call start_pipeline_stage with the profile name for individual stages.
+    - For the 'run' stage specifically: do NOT call wait_for_stage — the run
+      stage runs indefinitely. Use check_deployment_health instead.
 
     Args:
         workspace_id: The ID of the workspace.
         stage: Pipeline stage to start: "prepare", "test", or "run".
-        profile: Optional CI profile name.
+        profile: CI profile name (default: "default"). Required for landscape deployments.
     """
     sdk = _get_sdk(ctx)
     ws = await sdk.workspaces.get(workspace_id)
     await ws.landscape.start_stage(stage, profile=profile)
-    return f"Pipeline stage '{stage}' started for workspace {workspace_id}."
+    suffix = f" (profile: '{profile}')"
+    if stage == "run":
+        return (
+            f"Pipeline stage 'run' started for workspace {workspace_id}{suffix}.\n"
+            f"The run stage runs indefinitely — do NOT use wait_for_stage on it.\n"
+            f"Use check_deployment_health to verify the app is serving correctly."
+        )
+    return f"Pipeline stage '{stage}' started for workspace {workspace_id}{suffix}."
 
 
 @mcp.tool()
@@ -148,16 +171,24 @@ async def wait_for_stage(
     timeout: float = 300.0,
     poll_interval: float = 5.0,
 ) -> str:
-    """Wait for a pipeline stage to complete.
+    """Wait for a pipeline stage to complete (prepare or test only).
 
     Blocks until the stage reaches a terminal state (success, failure, or aborted).
 
+    IMPORTANT: Do NOT use this for the 'run' stage — it runs indefinitely and
+    will always time out. Use check_deployment_health to verify the run stage.
+
     Args:
         workspace_id: The ID of the workspace.
-        stage: Pipeline stage to wait for: "prepare", "test", or "run".
+        stage: Pipeline stage to wait for: "prepare" or "test" (NOT "run").
         timeout: Maximum time to wait in seconds (default 300).
         poll_interval: Polling interval in seconds (default 5).
     """
+    if stage == "run":
+        return (
+            "ERROR: Do not wait for the 'run' stage — it runs indefinitely.\n"
+            "Use check_deployment_health to verify the app is serving instead."
+        )
     sdk = _get_sdk(ctx)
     ws = await sdk.workspaces.get(workspace_id)
     statuses = await ws.landscape.wait_for_stage(
@@ -167,3 +198,95 @@ async def wait_for_stage(
     for s in statuses:
         lines.append(f"- Server: {s.server}, State: {s.state.value}")
     return "\n".join(lines)
+
+
+@mcp.tool()
+async def check_deployment_health(
+    ctx: Context,
+    workspace_id: int,
+    port: int = 3000,
+    path: str = "/",
+    expected_status: int = 200,
+    expected_content: Optional[str] = None,
+    timeout: int = 60,
+    poll_interval: int = 5,
+) -> str:
+    """Check if a deployed app is healthy by probing its HTTP endpoint.
+
+    This is the correct way to verify the 'run' stage is working.
+    It polls the workspace's internal endpoint via curl until it gets the
+    expected HTTP status code, or until timeout.
+
+    The workspace dev domain follows the pattern:
+    https://<workspace_id>-<port>.app.codesphere.com/
+
+    Args:
+        workspace_id: The ID of the workspace.
+        port: Port the app listens on (default: 3000).
+        path: URL path to probe (default: "/").
+        expected_status: Expected HTTP status code (default: 200).
+        expected_content: Optional string that must appear in response body.
+        timeout: Max seconds to wait for healthy response (default: 60).
+        poll_interval: Seconds between retries (default: 5).
+    """
+    sdk = _get_sdk(ctx)
+    ws = await sdk.workspaces.get(workspace_id)
+
+    url = f"http://localhost:{port}{path}"
+
+    # Build curl command that returns status code and body
+    curl_cmd = f"curl -s -o /tmp/health_body.txt -w '%{{http_code}}' '{url}'"
+
+    elapsed = 0
+    last_status = None
+    last_error = None
+
+    while elapsed < timeout:
+        try:
+            result = await ws.execute_command(
+                f"{curl_cmd} 2>/dev/null; echo; echo '---BODY---'; cat /tmp/health_body.txt 2>/dev/null"
+            )
+            output = result.output.strip()
+            parts = output.split("---BODY---", 1)
+            status_code_str = parts[0].strip()
+            body = parts[1].strip() if len(parts) > 1 else ""
+
+            try:
+                status_code = int(status_code_str)
+            except ValueError:
+                status_code = 0
+
+            last_status = status_code
+
+            if status_code == expected_status:
+                if expected_content and expected_content not in body:
+                    last_error = f"Status {status_code} OK but expected content '{expected_content}' not found in response"
+                else:
+                    dev_url = f"https://{workspace_id}-{port}.app.codesphere.com{path}"
+                    content_msg = ""
+                    if expected_content:
+                        content_msg = f"\nExpected content '{expected_content}' found in response."
+                    return (
+                        f"Deployment is healthy!\n"
+                        f"HTTP {status_code} from localhost:{port}{path}{content_msg}\n"
+                        f"Public URL: {dev_url}\n"
+                        f"Response preview: {body[:500]}"
+                    )
+            else:
+                last_error = f"Got HTTP {status_code}, expected {expected_status}"
+
+        except Exception as e:
+            last_error = str(e)
+
+        import asyncio
+        await asyncio.sleep(poll_interval)
+        elapsed += poll_interval
+
+    dev_url = f"https://{workspace_id}-{port}.app.codesphere.com{path}"
+    return (
+        f"Deployment health check FAILED after {timeout}s.\n"
+        f"Last status: {last_status}, Last error: {last_error}\n"
+        f"Expected: HTTP {expected_status} at localhost:{port}{path}\n"
+        f"Public URL (may not work yet): {dev_url}\n"
+        f"Use get_pipeline_status with stage='run' to debug."
+    )

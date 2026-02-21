@@ -22,7 +22,7 @@ async def test_deploy(mock_ctx, mock_sdk):
     result = await deploy(mock_ctx, workspace_id=10)
 
     assert "Deployment started" in result
-    ws.landscape.deploy.assert_awaited_once_with(profile=None)
+    ws.landscape.deploy.assert_awaited_once_with(profile="default")
 
 
 @pytest.mark.asyncio
